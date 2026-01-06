@@ -1,0 +1,92 @@
+# Docker Compose for Hardened MinIO
+# Includes runtime security configurations
+version: '3.8'
+
+services:
+  minio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: minio-hardened:latest
+    container_name: minio-secure
+    
+    # Runtime security configurations
+    security_opt:
+      - no-new-privileges:true
+      # Uncomment to use custom seccomp profile
+      # - seccomp:seccomp-profile.json
+    
+    # Drop all capabilities, add only what's needed
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    
+    # Read-only root filesystem with specific tmpfs mounts
+    read_only: true
+    tmpfs:
+      - /tmp:size=100M,mode=1777
+      - /home/minio/.minio:size=50M,mode=0750
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    
+    # Environment variables (use secrets in production!)
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-minioadmin123}
+      - MINIO_BROWSER=on
+      - MINIO_PROMETHEUS_AUTH_TYPE=public
+    
+    # Ports
+    ports:
+      - "9000:9000"   # API
+      - "9001:9001"   # Console
+    
+    # Persistent storage
+    volumes:
+      - minio-data:/data
+    
+    # Health check
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    
+    # Restart policy
+    restart: unless-stopped
+    
+    # Network isolation
+    networks:
+      - minio-network
+
+# Named volumes with driver options
+volumes:
+  minio-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${MINIO_DATA_PATH:-./data}
+
+# Isolated network
+networks:
+  minio-network:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
