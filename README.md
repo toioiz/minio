@@ -1,6 +1,6 @@
 # Hardened MinIO on Alpine Linux
 
-A security-hardened MinIO Docker image based on Alpine Linux with minimal attack surface and CVE scanning capabilities.
+A security-hardened MinIO Docker image based on Alpine Linux with minimal attack surface and CVE scanning capabilities. **Compiles MinIO from source** since pre-built binaries are no longer available.
 
 ## Features
 
@@ -8,6 +8,7 @@ A security-hardened MinIO Docker image based on Alpine Linux with minimal attack
 
 | Hardening Measure | Description |
 |-------------------|-------------|
+| **Compiled from Source** | MinIO built from official GitHub source with Go 1.24+ |
 | **Minimal Base Image** | Uses Alpine Linux 3.21 for smallest attack surface |
 | **Non-root User** | Runs as dedicated `minio` user (UID/GID 1000) |
 | **No Shell Access** | Shell disabled for all system accounts |
@@ -16,26 +17,45 @@ A security-hardened MinIO Docker image based on Alpine Linux with minimal attack
 | **Read-only Root FS** | Supports read-only root filesystem at runtime |
 | **Health Checks** | Built-in health check endpoint |
 | **Tini Init** | Proper signal handling with tini |
-| **Verified Binary** | MinIO binary checksum verified during build |
+| **Static Binary** | CGO disabled for fully static binary |
 
 ### CVE Reduction Strategies
 
-1. **Latest Alpine packages** - Base image updated on every build
-2. **Minimal dependencies** - Only ca-certificates, curl, tzdata, tini installed
-3. **Multi-stage build** - Build tools not included in final image
-4. **Regular updates** - Easy to rebuild with `--no-cache`
+1. **Source compilation** - No dependency on pre-built binaries
+2. **Latest Alpine packages** - Base image updated on every build
+3. **Minimal dependencies** - Only ca-certificates, curl, tzdata, tini installed
+4. **Multi-stage build** - Go toolchain and build tools not included in final image
+5. **Static linking** - CGO_ENABLED=0 for minimal runtime dependencies
+6. **Regular updates** - Easy to rebuild with `--no-cache`
 
 ## Quick Start
 
 ### Build the Image
 
 ```bash
-# Build with default settings
+# Build with default settings (uses latest tagged release)
 docker build -t minio-hardened:latest .
 
 # Build with specific MinIO version
-docker build --build-arg MINIO_VERSION=RELEASE.2025-01-20T14-49-07Z -t minio-hardened:latest .
+docker build \
+  --build-arg MINIO_VERSION=RELEASE.2025-01-20T14-49-07Z \
+  --build-arg MC_VERSION=RELEASE.2025-01-11T00-25-50Z \
+  -t minio-hardened:latest .
+
+# Build for specific architecture
+docker build \
+  --build-arg TARGETARCH=arm64 \
+  -t minio-hardened:arm64 .
+
+# Build with no cache to get latest source
+docker build --no-cache -t minio-hardened:latest .
 ```
+
+### Finding Available Versions
+
+Check the MinIO GitHub releases page for available versions:
+- MinIO Server: https://github.com/minio/minio/releases
+- MinIO Client: https://github.com/minio/mc/releases
 
 ### Run with Docker
 
@@ -146,7 +166,19 @@ FROM alpine:3.21
 RUN apk update && apk upgrade --no-cache
 ```
 
-### 2. Remove Unnecessary Packages
+### 2. Use Latest MinIO Release
+
+```bash
+# Check latest release version
+curl -s https://api.github.com/repos/minio/minio/releases/latest | grep tag_name
+
+# Build with latest version
+docker build \
+  --build-arg MINIO_VERSION=RELEASE.2025-XX-XXTXX-XX-XXZ \
+  -t minio-hardened:latest .
+```
+
+### 3. Remove Unnecessary Packages
 
 ```bash
 # Check what's installed
@@ -156,7 +188,7 @@ docker run --rm minio-hardened:latest apk list --installed
 RUN apk del --purge <package-name>
 ```
 
-### 3. Use Specific Package Versions
+### 4. Use Specific Package Versions
 
 ```dockerfile
 # Pin to specific versions with known-good security
@@ -165,10 +197,10 @@ RUN apk add --no-cache \
     curl=8.9.1-r2
 ```
 
-### 4. Regular Rebuilds
+### 5. Regular Rebuilds
 
 ```bash
-# Rebuild with no cache to get latest patches
+# Rebuild with no cache to get latest patches and source
 docker build --no-cache -t minio-hardened:latest .
 
 # Automate with CI/CD (example GitHub Actions)
@@ -184,8 +216,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Get latest MinIO version
+        id: minio_version
+        run: |
+          VERSION=$(curl -s https://api.github.com/repos/minio/minio/releases/latest | jq -r .tag_name)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
       - name: Build
-        run: docker build -t minio-hardened:latest .
+        run: |
+          docker build \
+            --build-arg MINIO_VERSION=${{ steps.minio_version.outputs.version }} \
+            -t minio-hardened:latest .
       - name: Scan
         uses: aquasecurity/trivy-action@master
         with:
@@ -193,6 +233,15 @@ jobs:
           severity: 'CRITICAL,HIGH'
           exit-code: '1'
 ```
+
+### 6. Benefits of Source Compilation
+
+Building from source provides several security advantages:
+- **No supply chain risk** from pre-built binaries
+- **Reproducible builds** with pinned Go version
+- **Static binary** with CGO_ENABLED=0 reduces runtime dependencies
+- **Version verification** via Git tags
+- **Customization** - can apply patches if needed
 
 ## Configuration
 

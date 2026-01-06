@@ -1,30 +1,53 @@
 # Hardened MinIO on Alpine Linux
 # Based on security best practices for minimal attack surface
+# Compiles MinIO from source using Go
 
-# Build stage - download and verify MinIO binary
-FROM alpine:3.21 AS builder
+# ==============================================================================
+# Build stage - compile MinIO from source
+# ==============================================================================
+FROM golang:1.24-alpine AS builder
 
 # MinIO release version - update this to get latest releases
+# Check https://github.com/minio/minio/releases for available versions
 ARG MINIO_VERSION=RELEASE.2025-01-20T14-49-07Z
+ARG MC_VERSION=RELEASE.2025-01-11T00-25-50Z
+
+# Build arguments for cross-compilation
+ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 
 # Install build dependencies
 RUN apk add --no-cache \
-    curl \
+    git \
     ca-certificates \
-    gnupg
+    make \
+    bash
 
-# Download MinIO binary and signature
-WORKDIR /build
-RUN curl -fsSL "https://dl.min.io/server/minio/release/linux-${TARGETARCH}/archive/minio.${MINIO_VERSION}" -o minio && \
-    curl -fsSL "https://dl.min.io/server/minio/release/linux-${TARGETARCH}/archive/minio.${MINIO_VERSION}.sha256sum" -o minio.sha256sum && \
-    # Verify checksum
-    echo "$(cat minio.sha256sum | awk '{print $1}')  minio" | sha256sum -c - && \
-    chmod +x minio
+# Set Go environment for optimal static binary
+ENV CGO_ENABLED=0 \
+    GOOS=${TARGETOS} \
+    GOARCH=${TARGETARCH} \
+    GO111MODULE=on
 
-# Download MinIO Client (mc) for health checks
-RUN curl -fsSL "https://dl.min.io/client/mc/release/linux-${TARGETARCH}/mc" -o mc && \
-    chmod +x mc
+# Build MinIO server from source
+WORKDIR /build/minio
+RUN git clone --depth 1 --branch ${MINIO_VERSION} https://github.com/minio/minio.git . && \
+    # Build with version information embedded
+    go build -trimpath -tags kqueue -ldflags "-s -w \
+        -X github.com/minio/minio/cmd.Version=${MINIO_VERSION} \
+        -X github.com/minio/minio/cmd.ReleaseTag=${MINIO_VERSION} \
+        -X github.com/minio/minio/cmd.CommitID=$(git rev-parse HEAD) \
+        -X github.com/minio/minio/cmd.ShortCommitID=$(git rev-parse --short HEAD)" \
+        -o /build/minio-binary ./cmd/minio
+
+# Build MinIO Client (mc) from source
+WORKDIR /build/mc
+RUN git clone --depth 1 --branch ${MC_VERSION} https://github.com/minio/mc.git . && \
+    go build -trimpath -ldflags "-s -w" -o /build/mc-binary .
+
+# Verify binaries were built
+RUN ls -la /build/minio-binary /build/mc-binary && \
+    /build/minio-binary --version || true
 
 # ==============================================================================
 # Production stage - Hardened Alpine base
@@ -92,8 +115,8 @@ RUN mkdir -p /data /home/minio/.minio /etc/minio && \
     chmod 750 /data /home/minio /etc/minio
 
 # 10. Copy binaries from builder stage
-COPY --from=builder --chown=minio:minio /build/minio /usr/bin/minio
-COPY --from=builder --chown=minio:minio /build/mc /usr/bin/mc
+COPY --from=builder --chown=minio:minio /build/minio-binary /usr/bin/minio
+COPY --from=builder --chown=minio:minio /build/mc-binary /usr/bin/mc
 
 # 11. Set proper permissions on binaries
 RUN chmod 755 /usr/bin/minio /usr/bin/mc

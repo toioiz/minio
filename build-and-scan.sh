@@ -27,14 +27,58 @@ print_header() {
     echo ""
 }
 
+# Fetch latest MinIO version from GitHub
+get_latest_versions() {
+    print_header "Fetching Latest MinIO Versions"
+    
+    if command -v curl &> /dev/null && command -v jq &> /dev/null; then
+        MINIO_VERSION=$(curl -s https://api.github.com/repos/minio/minio/releases/latest | jq -r .tag_name 2>/dev/null)
+        MC_VERSION=$(curl -s https://api.github.com/repos/minio/mc/releases/latest | jq -r .tag_name 2>/dev/null)
+        
+        if [ -n "$MINIO_VERSION" ] && [ "$MINIO_VERSION" != "null" ]; then
+            echo -e "${GREEN}✓ Latest MinIO Server: ${MINIO_VERSION}${NC}"
+        else
+            MINIO_VERSION="RELEASE.2025-01-20T14-49-07Z"
+            echo -e "${YELLOW}! Using default MinIO version: ${MINIO_VERSION}${NC}"
+        fi
+        
+        if [ -n "$MC_VERSION" ] && [ "$MC_VERSION" != "null" ]; then
+            echo -e "${GREEN}✓ Latest MinIO Client: ${MC_VERSION}${NC}"
+        else
+            MC_VERSION="RELEASE.2025-01-11T00-25-50Z"
+            echo -e "${YELLOW}! Using default MC version: ${MC_VERSION}${NC}"
+        fi
+    else
+        MINIO_VERSION="RELEASE.2025-01-20T14-49-07Z"
+        MC_VERSION="RELEASE.2025-01-11T00-25-50Z"
+        echo -e "${YELLOW}! curl or jq not found, using default versions${NC}"
+        echo -e "  MinIO: ${MINIO_VERSION}"
+        echo -e "  MC: ${MC_VERSION}"
+    fi
+    
+    export MINIO_VERSION MC_VERSION
+}
+
 # Step 1: Build the hardened image
 build_image() {
-    print_header "STEP 1: Building Hardened MinIO Image"
+    print_header "STEP 1: Building Hardened MinIO Image (from source)"
+    
+    # Get latest versions if not already set
+    if [ -z "$MINIO_VERSION" ]; then
+        get_latest_versions
+    fi
     
     echo -e "${YELLOW}Building ${FULL_IMAGE}...${NC}"
+    echo -e "  MinIO Version: ${MINIO_VERSION}"
+    echo -e "  MC Version: ${MC_VERSION}"
+    echo ""
+    echo -e "${BLUE}Note: Building from source may take several minutes...${NC}"
+    echo ""
+    
     docker build \
         --no-cache \
-        --pull \
+        --build-arg MINIO_VERSION="${MINIO_VERSION}" \
+        --build-arg MC_VERSION="${MC_VERSION}" \
         -t "${FULL_IMAGE}" \
         -f Dockerfile \
         .
@@ -45,6 +89,11 @@ build_image() {
     echo ""
     echo -e "${BLUE}Image Size:${NC}"
     docker images "${IMAGE_NAME}" --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}"
+    
+    # Verify MinIO version in built image
+    echo ""
+    echo -e "${BLUE}Verifying built MinIO version:${NC}"
+    docker run --rm "${FULL_IMAGE}" minio --version || true
 }
 
 # Step 2: Install Trivy if needed
@@ -202,13 +251,15 @@ main() {
     print_header "Hardened MinIO Build and CVE Scan"
     
     echo "This script will:"
-    echo "  1. Build the hardened MinIO Docker image"
-    echo "  2. Install Trivy (if needed)"
-    echo "  3. Scan for vulnerabilities"
-    echo "  4. Analyze and provide recommendations"
-    echo "  5. Compare with official MinIO image"
+    echo "  1. Fetch latest MinIO version from GitHub"
+    echo "  2. Build MinIO from source on hardened Alpine"
+    echo "  3. Install Trivy (if needed)"
+    echo "  4. Scan for vulnerabilities"
+    echo "  5. Analyze and provide recommendations"
+    echo "  6. Compare with official MinIO image"
     echo ""
     
+    get_latest_versions
     build_image
     install_trivy
     scan_image
@@ -228,6 +279,7 @@ main() {
 # Handle command line arguments
 case "${1:-}" in
     build)
+        get_latest_versions
         build_image
         ;;
     scan)
@@ -239,6 +291,9 @@ case "${1:-}" in
         ;;
     compare)
         compare_images
+        ;;
+    versions)
+        get_latest_versions
         ;;
     *)
         main
